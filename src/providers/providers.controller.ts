@@ -29,11 +29,6 @@ export class ProvidersController {
     return this.providers.listAll(specialtyId);
   }
 
-  @Get(":id/services")
-  listServices(@Param("id") id: string) {
-    return this.providers.listServices(id);
-  }
-
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.PROVIDER)
   @Post("me/profile")
@@ -45,21 +40,21 @@ export class ProvidersController {
   @Roles(Role.PROVIDER)
   @Get("me/services")
   listMyServices(@Req() req: any) {
-  return this.providers.listMyServices(req.user.sub);
+    return this.providers.listMyServices(req.user.sub);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.PROVIDER)
   @Post("me/services")
   createMyService(@Req() req: any, @Body() dto: CreateServiceDto) {
-  return this.providers.createMyService(req.user.sub, dto);
+    return this.providers.createMyService(req.user.sub, dto);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.PROVIDER)
   @Patch("me/services/:id")
   updateMyService(@Req() req: any, @Param("id") id: string, @Body() dto: UpdateServiceDto) {
-  return this.providers.updateMyService(req.user.sub, id, dto);
+    return this.providers.updateMyService(req.user.sub, id, dto);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -97,6 +92,34 @@ export class ProvidersController {
     return this.providers.listAvailabilityExceptions(req.user.sub);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.PROVIDER)
+  @Get("me/appointments")
+  listMyAppointments(
+    @Req() req: any,
+    @Query("date") date?: string,
+    @Query("tz") tz?: string,
+  ) {
+    return this.providers.listMyAppointments(req.user.sub, date, tz);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.PROVIDER)
+  @Patch("me/appointments/:id/status")
+  updateAppointmentStatus(
+    @Req() req: any,
+    @Param("id") id: string,
+    @Body() dto: UpdateAppointmentStatusDto,
+  ) {
+    return this.providers.updateMyAppointmentStatus(req.user.sub, id, dto);
+  }
+
+  // Rutas públicas parametrizadas (siempre al final para no pisar /providers/me/*)
+  @Get(":id/services")
+  listServices(@Param("id") id: string) {
+    return this.providers.listServices(id);
+  }
+
   @Get(":providerId/slots")
   getSlots(
     @Param("providerId") providerId: string,
@@ -126,28 +149,6 @@ export class ProvidersController {
       serviceId,
       clientTz: tz,
     });
-  }
-
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.PROVIDER)
-  @Get("me/appointments")
-  listMyAppointments(
-    @Req() req: any,
-    @Query("date") date?: string,
-    @Query("tz") tz?: string,
-  ) {
-    return this.providers.listMyAppointments(req.user.sub, date, tz);
-  }
-
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.PROVIDER)
-  @Patch("me/appointments/:id/status")
-  updateAppointmentStatus(
-    @Req() req: any,
-    @Param("id") id: string,
-    @Body() dto: UpdateAppointmentStatusDto,
-  ) {
-    return this.providers.updateMyAppointmentStatus(req.user.sub, id, dto);
   }
 
 }
