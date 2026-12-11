@@ -19,18 +19,44 @@ export class UsersService {
     return this.prisma.user.create({ data: params });
   }
 
-  async createProvider(email: string, password: string) {
-    const existing = await this.findByEmail(email);
-    if (existing) throw new BadRequestException("Email already in use");
+  async createProvider(params: {
+    email: string;
+    password: string;
+    displayName?: string;
+    specialtyId?: string;
+    timeZone?: string;
+  }) {
+    const existing = await this.findByEmail(params.email);
+    if (existing) throw new BadRequestException("El correo ya está registrado");
 
-    const hash = await bcrypt.hash(password, 10);
-    return this.prisma.user.create({
-      data: {
-        email,
-        password: hash,
-        role: Role.PROVIDER,
-      },
-      select: { id: true, email: true, role: true, createdAt: true },
+    const hash = await bcrypt.hash(params.password, 10);
+
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          email: params.email,
+          password: hash,
+          role: Role.PROVIDER,
+        },
+        select: { id: true, email: true, role: true, createdAt: true },
+      });
+
+      const displayName =
+        params.displayName?.trim() || params.email.split("@")[0];
+
+      const providerProfile = await tx.providerProfile.create({
+        data: {
+          userId: user.id,
+          displayName,
+          specialtyId: params.specialtyId || undefined,
+          timeZone: params.timeZone || "America/Argentina/Mendoza",
+        },
+        include: {
+          specialty: true,
+        },
+      });
+
+      return { ...user, providerProfile };
     });
   }
 }
