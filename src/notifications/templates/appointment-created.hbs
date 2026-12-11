@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body { font-family: Arial, sans-serif; color: #333; line-height: 1.6; }
+        .container { max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 8px; }
+        .header { background-color: #007bff; color: white; padding: 10px 20px; border-radius: 8px 8px 0 0; }
+        .content { padding: 20px; }
+        .footer { font-size: 0.8em; color: #777; text-align: center; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h2>Turno Confirmado</h2>
+        </div>
+        <div class="content">
+            <p>Hola <strong>{{clientName}}</strong>,</p>
+            <p>Tu turno ha sido confirmado con éxito. A continuación los detalles:</p>
+            <ul>
+                <li><strong>Profesional:</strong> {{providerName}}</li>
+                <li><strong>Servicio:</strong> {{serviceName}}</li>
+                <li><strong>Fecha y Hora:</strong> {{date}} a las {{time}}</li>
+            </ul>
+            <p>Si necesitas cancelar, por favor hazlo con al menos 24 horas de anticipación.</p>
+            <p>¡Te esperamos!</p>
+        </div>
+        <div class="footer">
+            <p>TurnoSalud &copy; 2026</p>
+        </div>
+    </div>
+</body>
+</html>

@@ -1,8 +1,9 @@
-import { IsOptional, IsString, IsUUID, Matches } from "class-validator";
+import { IsEnum, IsOptional, IsString, IsUUID } from "class-validator";
+import { AppointmentModality } from "@prisma/client";
 
 export class CreateAppointmentDto {
   @IsUUID()
-  providerId: string; // ProviderProfile.id
+  providerId: string;
 
   @IsUUID()
   serviceId: string;
@@ -11,8 +12,12 @@ export class CreateAppointmentDto {
   @IsString()
   startAtLocal: string;
 
-  // IANA TZ del cliente. Ej: "America/Mexico_City"
+  // IANA TZ del cliente. Ej: "America/Argentina/Mendoza"
   @IsOptional()
   @IsString()
   tz?: string;
+
+  @IsOptional()
+  @IsEnum(AppointmentModality)
+  modality?: AppointmentModality;
 }

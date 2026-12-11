@@ -24,6 +24,16 @@ export class ProvidersController {
     return this.providers.getMyProfile(req.user.sub);
   }
 
+  @Get()
+  listAll(@Query("specialtyId") specialtyId?: string) {
+    return this.providers.listAll(specialtyId);
+  }
+
+  @Get(":id/services")
+  listServices(@Param("id") id: string) {
+    return this.providers.listServices(id);
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.PROVIDER)
   @Post("me/profile")

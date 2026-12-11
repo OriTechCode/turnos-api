@@ -8,18 +8,45 @@ import { DateTime } from "luxon";
 import { overlaps, providerDayBoundsUtc, toClientIso, Interval } from "./slots.util";
 import { AppointmentStatus } from "@prisma/client";
 import { UpdateAppointmentStatusDto } from "./dto/appointments/update-appointment-status.dto";
+import { NotificationsService } from "../notifications/notifications.service";
+import { resolveCancellationReason } from "../appointments/cancellation-reasons";
 
 @Injectable()
 export class ProvidersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private notificationsService: NotificationsService,
+  ) {}
 
   async getMyProfile(userId: string) {
     const profile = await this.prisma.providerProfile.findUnique({
       where: { userId },
+      include: { specialty: true },
     });
 
     if (!profile) throw new NotFoundException("Provider profile not found");
     return profile;
+  }
+
+  async listAll(specialtyId?: string) {
+    const where: any = {};
+    if (specialtyId) where.specialtyId = specialtyId;
+
+    return this.prisma.providerProfile.findMany({
+      where,
+      orderBy: { displayName: "asc" },
+      include: {
+        specialty: true,
+        services: { where: { isActive: true } }
+      }
+    });
+  }
+
+  async listServices(providerId: string) {
+    return this.prisma.service.findMany({
+      where: { providerId, isActive: true },
+      orderBy: { name: "asc" },
+    });
   }
 
   async upsertMyProfile(userId: string, dto: UpsertProviderProfileDto){
@@ -28,19 +55,34 @@ export class ProvidersService {
     if (!user) throw new NotFoundException("User not found");
     if (user.role !== "PROVIDER") throw new BadRequestException("Only PROVIDER can have a profile");
 
+    const resolvedSpecialtyId = dto.specialtyId || undefined;
+
     return this.prisma.providerProfile.upsert({
       where: { userId },
       create: {
         userId,
         displayName: dto.displayName,
-        specialty: dto.specialty,
+        specialtyId: resolvedSpecialtyId,
         timeZone: dto.timeZone ?? undefined,
+        licenseNumber: dto.licenseNumber ?? undefined,
+        signatureUrl: dto.signatureUrl ?? undefined,
+        bio: dto.bio ?? undefined,
       },
       update: {
         displayName: dto.displayName,
-        specialty: dto.specialty,
+        ...(dto.specialtyId !== undefined
+          ? { specialtyId: dto.specialtyId || null }
+          : {}),
         timeZone: dto.timeZone ?? undefined,
+        ...(dto.licenseNumber !== undefined
+          ? { licenseNumber: dto.licenseNumber || null }
+          : {}),
+        ...(dto.signatureUrl !== undefined
+          ? { signatureUrl: dto.signatureUrl || null }
+          : {}),
+        ...(dto.bio !== undefined ? { bio: dto.bio || null } : {}),
       },
+      include: { specialty: true },
     });
   }
 
@@ -54,7 +96,18 @@ export class ProvidersService {
     });
     }
 
-    async createMyService(userId: string, dto: { name: string; durationMinutes: number; bufferMinutes?: number; isActive?: boolean }) {
+    async createMyService(
+      userId: string,
+      dto: {
+        name: string;
+        description?: string;
+        durationMinutes: number;
+        bufferMinutes?: number;
+        price?: number;
+        allowVirtual?: boolean;
+        isActive?: boolean;
+      },
+    ) {
     const profile = await this.prisma.providerProfile.findUnique({ where: { userId } });
     if (!profile) throw new NotFoundException("Provider profile not found");
 
@@ -62,8 +115,11 @@ export class ProvidersService {
         data: {
         providerId: profile.id,
         name: dto.name,
+        description: dto.description,
         durationMinutes: dto.durationMinutes,
         bufferMinutes: dto.bufferMinutes ?? 0,
+        price: dto.price,
+        allowVirtual: dto.allowVirtual ?? true,
         isActive: dto.isActive ?? true,
         },
     });
@@ -327,14 +383,36 @@ export class ProvidersService {
       const items = await this.prisma.appointment.findMany({
         where,
         orderBy: { startAt: "asc" },
-        select: {
-          id: true,
-          clientId: true,
-          serviceId: true,
-          startAt: true,
-          endAt: true,
-          status: true,
-          createdAt: true,
+        include: {
+          client: {
+            select: {
+              id: true,
+              email: true,
+              clientProfile: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  phone: true,
+                  document: true,
+                },
+              },
+            },
+          },
+          service: {
+            select: {
+              id: true,
+              name: true,
+              durationMinutes: true,
+              price: true,
+            },
+          },
+          clinicalRecord: {
+            select: {
+              id: true,
+              diagnosis: true,
+              completedAt: true,
+            },
+          },
         },
       });
 
@@ -355,7 +433,7 @@ export class ProvidersService {
     async updateMyAppointmentStatus(userId: string, appointmentId: string, dto: UpdateAppointmentStatusDto) {
       const profile = await this.prisma.providerProfile.findUnique({
         where: { userId },
-        select: { id: true },
+        select: { id: true, displayName: true, timeZone: true },
       });
       if (!profile) throw new NotFoundException("Provider profile not found");
 
@@ -367,7 +445,10 @@ export class ProvidersService {
 
       const appt = await this.prisma.appointment.findUnique({
         where: { id: appointmentId },
-        select: { id: true, providerId: true, status: true },
+        include: {
+          client: { include: { clientProfile: true } },
+          service: true,
+        },
       });
       if (!appt) throw new NotFoundException("Appointment not found");
 
@@ -381,9 +462,23 @@ export class ProvidersService {
         );
       }
 
-      return this.prisma.appointment.update({
+      let cancellationReason: string | undefined = undefined;
+      if (dto.status === "CANCELLED" || dto.status === "NO_SHOW") {
+        cancellationReason = resolveCancellationReason(
+          dto.reasonCode,
+          dto.cancellationReason,
+          dto.status === "NO_SHOW"
+            ? "Paciente no se presenta a la consulta"
+            : "Cancelado por el profesional",
+        );
+      }
+
+      const updated = await this.prisma.appointment.update({
         where: { id: appointmentId },
-        data: { status: dto.status },
+        data: {
+          status: dto.status,
+          ...(cancellationReason ? { cancellationReason } : {}),
+        },
         select: {
           id: true,
           providerId: true,
@@ -392,8 +487,30 @@ export class ProvidersService {
           startAt: true,
           endAt: true,
           status: true,
+          cancellationReason: true,
         },
       });
+
+      if (dto.status === "CANCELLED" && appt.client) {
+        const clientName = appt.client.clientProfile?.firstName || appt.client.email;
+        const localStart = DateTime.fromJSDate(appt.startAt, { zone: "utc" }).setZone(profile.timeZone);
+        this.notificationsService
+          .sendAppointmentCancelled(
+            appt.client.email,
+            {
+              clientName,
+              providerName: profile.displayName,
+              serviceName: appt.service?.name || "Consulta",
+              date: localStart.toFormat("dd/MM/yyyy"),
+              time: localStart.toFormat("HH:mm"),
+              reason: cancellationReason,
+            },
+            appt.id,
+          )
+          .catch((err) => console.error("Error enviando notificación de cancelación", err));
+      }
+
+      return updated;
     }
 
 }
