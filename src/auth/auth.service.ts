@@ -38,6 +38,31 @@ export class AuthService {
     };
   }
 
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    const user = await this.users.findById(userId);
+    if (!user) throw new UnauthorizedException("Usuario no encontrado");
+
+    const valid = await bcrypt.compare(currentPassword, user.password);
+    if (!valid) {
+      throw new BadRequestException("La contraseña actual es incorrecta");
+    }
+
+    if (currentPassword === newPassword) {
+      throw new BadRequestException(
+        "La nueva contraseña debe ser diferente a la actual",
+      );
+    }
+
+    const hash = await bcrypt.hash(newPassword, 10);
+    await this.users.updatePassword(userId, hash);
+
+    return { ok: true, message: "Contraseña actualizada correctamente" };
+  }
+
   private signToken(sub: string, email: string, role: Role) {
     return this.jwt.signAsync({ sub, email, role });
   }

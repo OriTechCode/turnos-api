@@ -15,6 +15,14 @@ export class UsersService {
     return this.prisma.user.findUnique({ where: { id } });
   }
 
+  updatePassword(id: string, passwordHash: string) {
+    return this.prisma.user.update({
+      where: { id },
+      data: { password: passwordHash },
+      select: { id: true, email: true, role: true },
+    });
+  }
+
   createUser(params: { email: string; password: string; role: Role }) {
     return this.prisma.user.create({ data: params });
   }
