@@ -94,6 +94,13 @@ export class ProvidersController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.PROVIDER)
+  @Delete("me/availability/exceptions/:id")
+  deleteException(@Req() req: any, @Param("id") id: string) {
+    return this.providers.deleteAvailabilityException(req.user.sub, id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.PROVIDER)
   @Get("me/appointments")
   listMyAppointments(
     @Req() req: any,
@@ -118,6 +125,31 @@ export class ProvidersController {
   @Get(":id/services")
   listServices(@Param("id") id: string) {
     return this.providers.listServices(id);
+  }
+
+  @Get(":providerId/available-days")
+  getAvailableDays(
+    @Param("providerId") providerId: string,
+    @Query("serviceId") serviceId: string,
+    @Query("from") from?: string,
+    @Query("days") days?: string,
+  ) {
+    if (!serviceId) {
+      throw new BadRequestException("serviceId is required");
+    }
+    if (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+      throw new BadRequestException("from must be in YYYY-MM-DD format");
+    }
+    const parsedDays = days ? Number(days) : undefined;
+    if (parsedDays !== undefined && (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 90)) {
+      throw new BadRequestException("days must be an integer between 1 and 90");
+    }
+    return this.providers.getAvailableDays({
+      providerId,
+      serviceId,
+      from,
+      days: parsedDays,
+    });
   }
 
   @Get(":providerId/slots")
