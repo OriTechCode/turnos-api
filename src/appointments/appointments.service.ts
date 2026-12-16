@@ -74,6 +74,12 @@ export class AppointmentsService {
     const startUtc = startClient.toUTC().toJSDate();
     const endUtc = endClient.toUTC().toJSDate();
 
+    if (startUtc <= new Date()) {
+      throw new BadRequestException(
+        "No se pueden reservar turnos en fechas u horarios pasados",
+      );
+    }
+
     await this.assertFitsProviderRules(
       dto.providerId,
       providerTz,
@@ -99,7 +105,7 @@ export class AppointmentsService {
           providerId: dto.providerId,
           startAt: { lt: endUtc },
           endAt: { gt: startUtc },
-          NOT: { status: "CANCELLED" },
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
         },
         select: { id: true },
       });
@@ -424,6 +430,11 @@ export class AppointmentsService {
         `No se puede cancelar un turno en estado ${appt.status}`,
       );
     }
+    if (appt.startAt <= new Date()) {
+      throw new BadRequestException(
+        "No se puede cancelar un turno que ya comenzó o finalizó",
+      );
+    }
 
     const cancellationReason = resolveCancellationReason(
       dto?.reasonCode,
@@ -528,6 +539,12 @@ export class AppointmentsService {
     const startUtc = startClient.toUTC().toJSDate();
     const endUtc = endClient.toUTC().toJSDate();
 
+    if (startUtc <= new Date()) {
+      throw new BadRequestException(
+        "No se puede reagendar a una fecha u horario pasado",
+      );
+    }
+
     await this.assertFitsProviderRules(
       appt.providerId,
       providerTz,
@@ -557,7 +574,7 @@ export class AppointmentsService {
           providerId: appt.providerId,
           startAt: { lt: endUtc },
           endAt: { gt: startUtc },
-          NOT: { status: "CANCELLED" },
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
         },
         select: { id: true },
       });

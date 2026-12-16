@@ -19,6 +19,24 @@ async function bootstrap() {
     }),
   });
 
+  // Confianza en reverse proxy (Render) para IP real en rate limiting
+  app.getHttpAdapter().getInstance().set("trust proxy", 1);
+
+  // Cabeceras básicas de seguridad HTTP (equivalente liviano a Helmet sin romper Swagger)
+  app.use((req: any, res: any, next: any) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("X-XSS-Protection", "0");
+    if (process.env.NODE_ENV === "production") {
+      res.setHeader(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+      );
+    }
+    next();
+  });
+
   app.use(json({ limit: "2mb" }));
   app.use(urlencoded({ extended: true, limit: "2mb" }));
 

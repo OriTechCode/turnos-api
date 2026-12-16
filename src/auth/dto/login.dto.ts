@@ -1,9 +1,11 @@
-import { IsEmail, IsString } from "class-validator";
+import { IsEmail, IsString, MaxLength } from "class-validator";
 
 export class LoginDto {
-  @IsEmail()
+  @IsEmail({}, { message: "Ingresá un correo electrónico válido" })
+  @MaxLength(150)
   email: string;
 
   @IsString()
+  @MaxLength(100)
   password: string;
 }

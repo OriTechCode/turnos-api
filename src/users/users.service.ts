@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { Role } from "@prisma/client";
+import { IANAZone } from "luxon";
 import * as bcrypt from "bcrypt";
 
 @Injectable()
@@ -37,6 +38,11 @@ export class UsersService {
     const existing = await this.findByEmail(params.email);
     if (existing) throw new BadRequestException("El correo ya está registrado");
 
+    const resolvedTz = params.timeZone?.trim() || "America/Argentina/Mendoza";
+    if (!IANAZone.isValidZone(resolvedTz)) {
+      throw new BadRequestException("La zona horaria IANA ingresada no es válida");
+    }
+
     const hash = await bcrypt.hash(params.password, 10);
 
     return this.prisma.$transaction(async (tx) => {
@@ -57,7 +63,7 @@ export class UsersService {
           userId: user.id,
           displayName,
           specialtyId: params.specialtyId || undefined,
-          timeZone: params.timeZone || "America/Argentina/Mendoza",
+          timeZone: resolvedTz,
         },
         include: {
           specialty: true,

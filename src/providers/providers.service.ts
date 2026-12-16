@@ -1,21 +1,28 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { UpsertProviderProfileDto } from "./dto/upsert-provider-profile.dto";
 import { CreateAvailabilityRuleDto } from "./dto/availability/create-availability-rule.dto";
 import { CreateAvailabilityExceptionDto } from "./dto/availability/create-exception.dto";
 import { localToUtcIso } from "./time";
-import { DateTime } from "luxon";
+import { DateTime, IANAZone } from "luxon";
 import { overlaps, providerDayBoundsUtc, toClientIso, Interval } from "./slots.util";
 import { AppointmentStatus } from "@prisma/client";
 import { UpdateAppointmentStatusDto } from "./dto/appointments/update-appointment-status.dto";
 import { NotificationsService } from "../notifications/notifications.service";
 import { resolveCancellationReason } from "../appointments/cancellation-reasons";
+import { WherebyService } from "../appointments/whereby.service";
 
 @Injectable()
 export class ProvidersService {
   constructor(
     private prisma: PrismaService,
     private notificationsService: NotificationsService,
+    private wherebyService: WherebyService,
   ) {}
 
   async getMyProfile(userId: string) {
@@ -49,38 +56,92 @@ export class ProvidersService {
     });
   }
 
-  async upsertMyProfile(userId: string, dto: UpsertProviderProfileDto){
+  async upsertMyProfile(userId: string, dto: UpsertProviderProfileDto) {
     // Validación: exigir que el usuario exista y sea PROVIDER
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException("User not found");
-    if (user.role !== "PROVIDER") throw new BadRequestException("Only PROVIDER can have a profile");
+    if (user.role !== "PROVIDER") {
+      throw new BadRequestException("Only PROVIDER can have a profile");
+    }
+
+    if (dto.timeZone !== undefined && dto.timeZone.trim()) {
+      if (!IANAZone.isValidZone(dto.timeZone.trim())) {
+        throw new BadRequestException(
+          "La zona horaria IANA seleccionada no es válida",
+        );
+      }
+    }
+
+    const existing = await this.prisma.providerProfile.findUnique({
+      where: { userId },
+      select: { id: true, licenseNumber: true },
+    });
+
+    // Inmutabilidad + unicidad de Matrícula Profesional
+    const incomingLicense =
+      dto.licenseNumber !== undefined ? dto.licenseNumber.trim() : undefined;
+    let finalLicense: string | null | undefined = undefined;
+
+    if (existing?.licenseNumber) {
+      if (
+        incomingLicense !== undefined &&
+        incomingLicense !== existing.licenseNumber
+      ) {
+        throw new BadRequestException(
+          "La matrícula profesional ya fue registrada y no puede modificarse. Ante un error contactá a administración.",
+        );
+      }
+      finalLicense = existing.licenseNumber;
+    } else if (incomingLicense !== undefined) {
+      if (incomingLicense.length > 0 && incomingLicense.length < 3) {
+        throw new BadRequestException(
+          "La matrícula profesional debe tener al menos 3 caracteres",
+        );
+      }
+      if (incomingLicense.length > 0) {
+        const duplicate = await this.prisma.providerProfile.findFirst({
+          where: {
+            licenseNumber: { equals: incomingLicense, mode: "insensitive" },
+            NOT: { userId },
+          },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            "Esa matrícula profesional ya se encuentra registrada por otro profesional",
+          );
+        }
+        finalLicense = incomingLicense;
+      } else {
+        finalLicense = null;
+      }
+    }
 
     const resolvedSpecialtyId = dto.specialtyId || undefined;
+    const cleanTz = dto.timeZone?.trim() || undefined;
 
     return this.prisma.providerProfile.upsert({
       where: { userId },
       create: {
         userId,
-        displayName: dto.displayName,
+        displayName: dto.displayName.trim(),
         specialtyId: resolvedSpecialtyId,
-        timeZone: dto.timeZone ?? undefined,
-        licenseNumber: dto.licenseNumber ?? undefined,
+        timeZone: cleanTz,
+        licenseNumber: finalLicense ?? undefined,
         signatureUrl: dto.signatureUrl ?? undefined,
-        bio: dto.bio ?? undefined,
+        bio: dto.bio?.trim() || undefined,
       },
       update: {
-        displayName: dto.displayName,
+        displayName: dto.displayName.trim(),
         ...(dto.specialtyId !== undefined
           ? { specialtyId: dto.specialtyId || null }
           : {}),
-        timeZone: dto.timeZone ?? undefined,
-        ...(dto.licenseNumber !== undefined
-          ? { licenseNumber: dto.licenseNumber || null }
-          : {}),
+        timeZone: cleanTz,
+        ...(finalLicense !== undefined ? { licenseNumber: finalLicense } : {}),
         ...(dto.signatureUrl !== undefined
           ? { signatureUrl: dto.signatureUrl || null }
           : {}),
-        ...(dto.bio !== undefined ? { bio: dto.bio || null } : {}),
+        ...(dto.bio !== undefined ? { bio: dto.bio.trim() || null } : {}),
       },
       include: { specialty: true },
     });
@@ -146,7 +207,23 @@ export class ProvidersService {
       if (!profile) throw new NotFoundException("Provider profile not found");
 
       if (dto.startMinute >= dto.endMinute) {
-        throw new BadRequestException("Invalid time range");
+        throw new BadRequestException("La hora de inicio debe ser menor que la de fin");
+      }
+
+      // Evitar franjas horarias superpuestas en el mismo día (previene slots duplicados)
+      const overlapping = await this.prisma.availabilityRule.findFirst({
+        where: {
+          providerId: profile.id,
+          dayOfWeek: dto.dayOfWeek,
+          startMinute: { lt: dto.endMinute },
+          endMinute: { gt: dto.startMinute },
+        },
+        select: { id: true },
+      });
+      if (overlapping) {
+        throw new ConflictException(
+          "Esta franja se superpone con un horario ya configurado para ese día",
+        );
       }
 
       return this.prisma.availabilityRule.create({
@@ -186,19 +263,39 @@ export class ProvidersService {
       const profile = await this.prisma.providerProfile.findUnique({ where: { userId } });
       if (!profile) throw new NotFoundException("Provider profile not found");
 
-      const startUtc = localToUtcIso(dto.startAtLocal, profile.timeZone);
-      const endUtc = localToUtcIso(dto.endAtLocal, profile.timeZone);
+      const startUtc = new Date(localToUtcIso(dto.startAtLocal, profile.timeZone));
+      const endUtc = new Date(localToUtcIso(dto.endAtLocal, profile.timeZone));
 
-      if (new Date(startUtc) >= new Date(endUtc)) {
-        throw new BadRequestException("Invalid time range");
+      if (startUtc >= endUtc) {
+        throw new BadRequestException("La fecha/hora de inicio debe ser anterior a la de fin");
+      }
+
+      if (endUtc <= new Date()) {
+        throw new BadRequestException("No se pueden crear bloqueos en fechas ya pasadas");
+      }
+
+      // Impedir bloquear encima de turnos ya confirmados sin cancelarlos/reagendarlos antes
+      const bookedConflict = await this.prisma.appointment.findFirst({
+        where: {
+          providerId: profile.id,
+          startAt: { lt: endUtc },
+          endAt: { gt: startUtc },
+          status: { in: ["PENDING", "CONFIRMED"] },
+        },
+        select: { id: true },
+      });
+      if (bookedConflict) {
+        throw new ConflictException(
+          "Tenés turnos confirmados en ese rango. Reagendalos o cancelalos antes de bloquear la fecha.",
+        );
       }
 
       return this.prisma.availabilityException.create({
         data: {
           providerId: profile.id,
-          startAt: new Date(startUtc),
-          endAt: new Date(endUtc),
-          reason: dto.reason,
+          startAt: startUtc,
+          endAt: endUtc,
+          reason: dto.reason?.trim() || null,
         },
       });
     }
@@ -211,6 +308,19 @@ export class ProvidersService {
         where: { providerId: profile.id },
         orderBy: { startAt: "asc" },
       });
+    }
+
+    async deleteAvailabilityException(userId: string, exceptionId: string) {
+      const profile = await this.prisma.providerProfile.findUnique({ where: { userId } });
+      if (!profile) throw new NotFoundException("Provider profile not found");
+
+      const existing = await this.prisma.availabilityException.findFirst({
+        where: { id: exceptionId, providerId: profile.id },
+      });
+      if (!existing) throw new NotFoundException("Bloqueo no encontrado");
+
+      await this.prisma.availabilityException.delete({ where: { id: exceptionId } });
+      return { ok: true };
     }
 
     async getSlotsForDate(params: {
@@ -287,8 +397,8 @@ export class ProvidersService {
           providerId: providerId,
           startAt: { lt: dayEndUtc },
           endAt: { gt: dayStartUtc },
-          // evitamos contar cancelados como bloqueantes
-          NOT: { status: "CANCELLED" },
+          // Liberar horarios cancelados y ausentes (NO_SHOW)
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
         },
         orderBy: { startAt: "asc" },
         select: { startAt: true, endAt: true, status: true },
@@ -298,7 +408,8 @@ export class ProvidersService {
         blocked.push({ startUtc: a.startAt, endUtc: a.endAt });
       }
 
-      // 7) Generar slots en tz provider, convertir a UTC y filtrar solapamientos
+      // 7) Generar slots en tz provider, convertir a UTC y filtrar pasados y solapamientos
+      const nowUtc = new Date();
       const slots: Array<{
         startUtc: string;
         endUtc: string;
@@ -319,17 +430,18 @@ export class ProvidersService {
           const startUtc = startLocal.toUTC().toJSDate();
           const endUtc = endLocal.toUTC().toJSDate();
 
-          const candidate: Interval = { startUtc, endUtc };
-
-          const isBlocked = blocked.some((b) => overlaps(candidate, b));
-          if (!isBlocked) {
-            slots.push({
-              startUtc: startUtc.toISOString(),
-              endUtc: endUtc.toISOString(),
-              start: toClientIso(startUtc, clientTz),
-              end: toClientIso(endUtc, clientTz),
-              timeZone: clientTz,
-            });
+          if (startUtc > nowUtc) {
+            const candidate: Interval = { startUtc, endUtc };
+            const isBlocked = blocked.some((b) => overlaps(candidate, b));
+            if (!isBlocked) {
+              slots.push({
+                startUtc: startUtc.toISOString(),
+                endUtc: endUtc.toISOString(),
+                start: toClientIso(startUtc, clientTz),
+                end: toClientIso(endUtc, clientTz),
+                timeZone: clientTz,
+              });
+            }
           }
 
           cursor = cursor.plus({ minutes: slotStep });
@@ -344,6 +456,130 @@ export class ProvidersService {
         serviceId: service.id,
         slotMinutes: slotStep,
         slots,
+      };
+    }
+
+    async getAvailableDays(params: {
+      providerId: string;
+      serviceId: string;
+      from?: string; // YYYY-MM-DD
+      days?: number; // 1..90
+    }) {
+      const { providerId, serviceId } = params;
+      const totalDays = Math.min(Math.max(params.days ?? 60, 1), 90);
+
+      const provider = await this.prisma.providerProfile.findUnique({
+        where: { id: providerId },
+        select: { id: true, timeZone: true },
+      });
+      if (!provider) throw new NotFoundException("Provider not found");
+
+      const providerTz = provider.timeZone;
+
+      const service = await this.prisma.service.findFirst({
+        where: { id: serviceId, providerId, isActive: true },
+        select: { id: true, durationMinutes: true, bufferMinutes: true },
+      });
+      if (!service) throw new NotFoundException("Service not found");
+
+      const slotStep = service.durationMinutes + (service.bufferMinutes ?? 0);
+      if (slotStep <= 0) throw new BadRequestException("Invalid service duration/buffer");
+
+      const nowProvider = DateTime.now().setZone(providerTz).startOf("day");
+      let startDay = params.from
+        ? DateTime.fromISO(params.from, { zone: providerTz }).startOf("day")
+        : nowProvider;
+      if (!startDay.isValid) {
+        throw new BadRequestException("from must be a valid YYYY-MM-DD date");
+      }
+      if (startDay < nowProvider) {
+        startDay = nowProvider;
+      }
+
+      const rangeStartUtc = startDay.toUTC().toJSDate();
+      const rangeEndUtc = startDay.plus({ days: totalDays }).toUTC().toJSDate();
+
+      const [rules, exceptions, appts] = await Promise.all([
+        this.prisma.availabilityRule.findMany({
+          where: { providerId },
+          orderBy: [{ dayOfWeek: "asc" }, { startMinute: "asc" }],
+          select: { dayOfWeek: true, startMinute: true, endMinute: true },
+        }),
+        this.prisma.availabilityException.findMany({
+          where: {
+            providerId,
+            startAt: { lt: rangeEndUtc },
+            endAt: { gt: rangeStartUtc },
+          },
+          select: { startAt: true, endAt: true },
+        }),
+        this.prisma.appointment.findMany({
+          where: {
+            providerId,
+            startAt: { lt: rangeEndUtc },
+            endAt: { gt: rangeStartUtc },
+            status: { notIn: ["CANCELLED", "NO_SHOW"] },
+          },
+          select: { startAt: true, endAt: true },
+        }),
+      ]);
+
+      const rulesByDay = new Map<number, Array<{ startMinute: number; endMinute: number }>>();
+      for (const r of rules) {
+        const list = rulesByDay.get(r.dayOfWeek) ?? [];
+        list.push({ startMinute: r.startMinute, endMinute: r.endMinute });
+        rulesByDay.set(r.dayOfWeek, list);
+      }
+
+      const workingDays = Array.from(rulesByDay.keys()).sort((a, b) => a - b);
+
+      const blocked: Interval[] = [
+        ...exceptions.map((e) => ({ startUtc: e.startAt, endUtc: e.endAt })),
+        ...appts.map((a) => ({ startUtc: a.startAt, endUtc: a.endAt })),
+      ];
+
+      const nowUtc = new Date();
+      const availableDays: Array<{ date: string; availableSlots: number }> = [];
+
+      for (let i = 0; i < totalDays; i++) {
+        const dayLocal = startDay.plus({ days: i });
+        const dayOfWeek = dayLocal.weekday % 7; // 0=Dom..6=Sab
+        const dayRules = rulesByDay.get(dayOfWeek);
+        if (!dayRules || dayRules.length === 0) continue;
+
+        let count = 0;
+        for (const r of dayRules) {
+          let cursor = dayLocal.plus({ minutes: r.startMinute });
+          const ruleEnd = dayLocal.plus({ minutes: r.endMinute });
+
+          while (cursor.plus({ minutes: slotStep }) <= ruleEnd) {
+            const startUtc = cursor.toUTC().toJSDate();
+            const endUtc = cursor.plus({ minutes: slotStep }).toUTC().toJSDate();
+
+            if (startUtc > nowUtc) {
+              const candidate: Interval = { startUtc, endUtc };
+              if (!blocked.some((b) => overlaps(candidate, b))) {
+                count++;
+              }
+            }
+            cursor = cursor.plus({ minutes: slotStep });
+          }
+        }
+
+        if (count > 0) {
+          availableDays.push({
+            date: dayLocal.toFormat("yyyy-MM-dd"),
+            availableSlots: count,
+          });
+        }
+      }
+
+      return {
+        providerId,
+        providerTimeZone: providerTz,
+        serviceId: service.id,
+        workingDays,
+        availableDays,
       };
     }
 
@@ -433,7 +669,13 @@ export class ProvidersService {
     async updateMyAppointmentStatus(userId: string, appointmentId: string, dto: UpdateAppointmentStatusDto) {
       const profile = await this.prisma.providerProfile.findUnique({
         where: { userId },
-        select: { id: true, displayName: true, timeZone: true },
+        select: {
+          id: true,
+          displayName: true,
+          timeZone: true,
+          licenseNumber: true,
+          signatureUrl: true,
+        },
       });
       if (!profile) throw new NotFoundException("Provider profile not found");
 
@@ -441,6 +683,19 @@ export class ProvidersService {
       const allowed: AppointmentStatus[] = ["COMPLETED", "NO_SHOW", "CANCELLED"];
       if (!allowed.includes(dto.status)) {
         throw new BadRequestException(`Provider can set status only to: ${allowed.join(", ")}`);
+      }
+
+      if (dto.status === "COMPLETED") {
+        if (!profile.licenseNumber?.trim()) {
+          throw new BadRequestException(
+            "Debés registrar tu Matrícula Profesional en 'Mi Perfil' antes de completar una consulta",
+          );
+        }
+        if (!profile.signatureUrl?.trim()) {
+          throw new BadRequestException(
+            "Debés cargar tu Firma Digital en 'Mi Perfil' antes de completar una consulta",
+          );
+        }
       }
 
       const appt = await this.prisma.appointment.findUnique({
@@ -490,6 +745,14 @@ export class ProvidersService {
           cancellationReason: true,
         },
       });
+
+      // Si el médico cancela o marca ausente un turno virtual, cerramos la sala Whereby
+      if (
+        (dto.status === "CANCELLED" || dto.status === "NO_SHOW") &&
+        appt.meetingId
+      ) {
+        this.wherebyService.deleteMeetingRoom(appt.meetingId).catch(() => {});
+      }
 
       if (dto.status === "CANCELLED" && appt.client) {
         const clientName = appt.client.clientProfile?.firstName || appt.client.email;
