@@ -69,6 +69,9 @@ export class ClinicalRecordsService {
         : appt.clinicalRecord
       : null;
 
+    const hasLicense = Boolean(appt.provider.licenseNumber?.trim());
+    const hasSignature = Boolean(appt.provider.signatureUrl?.trim());
+
     return {
       appointment: {
         id: appt.id,
@@ -87,6 +90,11 @@ export class ClinicalRecordsService {
       clinicalRecord,
       canEdit: role === Role.PROVIDER && !isFinalBlocked && canEdit,
       editWindowEndsAt,
+      providerReadiness: {
+        hasLicense,
+        hasSignature,
+        isReady: hasLicense && hasSignature,
+      },
     };
   }
 
@@ -97,7 +105,7 @@ export class ClinicalRecordsService {
   ) {
     const profile = await this.prisma.providerProfile.findUnique({
       where: { userId: providerUserId },
-      select: { id: true },
+      select: { id: true, licenseNumber: true, signatureUrl: true },
     });
     if (!profile) throw new NotFoundException("Provider profile not found");
 
@@ -129,6 +137,29 @@ export class ClinicalRecordsService {
 
     const now = new Date();
     const shouldFinalize = Boolean(dto.finalize);
+
+    // Reglas médico-legales obligatorias al finalizar una consulta
+    if (shouldFinalize) {
+      const effectiveDiagnosis = (
+        dto.diagnosis !== undefined ? dto.diagnosis : existing?.diagnosis || ""
+      ).trim();
+      if (effectiveDiagnosis.length < 2) {
+        throw new BadRequestException(
+          "El Diagnóstico Principal es obligatorio para finalizar la atención",
+        );
+      }
+      if (!profile.licenseNumber?.trim()) {
+        throw new BadRequestException(
+          "Debés registrar tu Matrícula Profesional en 'Mi Perfil' antes de finalizar una atención",
+        );
+      }
+      if (!profile.signatureUrl?.trim()) {
+        throw new BadRequestException(
+          "Debés cargar tu Firma Digital en 'Mi Perfil' antes de finalizar una atención",
+        );
+      }
+    }
+
     const completedAt = existing?.completedAt
       ? existing.completedAt
       : shouldFinalize
@@ -185,6 +216,29 @@ export class ClinicalRecordsService {
       throw new ForbiddenException("Solo podés ver tu propio historial clínico");
     }
 
+    let requestingProviderId: string | null = null;
+    if (role === Role.PROVIDER) {
+      const myProfile = await this.prisma.providerProfile.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!myProfile) {
+        throw new ForbiddenException("Perfil profesional no encontrado");
+      }
+      requestingProviderId = myProfile.id;
+
+      // Seguridad IDOR: solo puede consultar el historial si tuvo o tiene algún turno con ese paciente
+      const hasRelation = await this.prisma.appointment.findFirst({
+        where: { providerId: myProfile.id, clientId: patientId },
+        select: { id: true },
+      });
+      if (!hasRelation) {
+        throw new ForbiddenException(
+          "No tenés relación asistencial registrada con este paciente",
+        );
+      }
+    }
+
     const appointments = await this.prisma.appointment.findMany({
       where: {
         clientId: patientId,
@@ -210,17 +264,25 @@ export class ClinicalRecordsService {
       },
     });
 
-    return appointments.map((appt) => ({
-      appointmentId: appt.id,
-      startAt: appt.startAt,
-      endAt: appt.endAt,
-      status: appt.status,
-      provider: appt.provider,
-      service: appt.service,
-      clinicalRecord:
-        role === Role.CLIENT && appt.clinicalRecord
-          ? { ...appt.clinicalRecord, privateNotes: null }
-          : appt.clinicalRecord,
-    }));
+    return appointments.map((appt) => {
+      // Las notas privadas solo son visibles para el médico autor de esa consulta
+      const canSeePrivateNotes =
+        role === Role.PROVIDER &&
+        requestingProviderId !== null &&
+        appt.providerId === requestingProviderId;
+
+      return {
+        appointmentId: appt.id,
+        startAt: appt.startAt,
+        endAt: appt.endAt,
+        status: appt.status,
+        provider: appt.provider,
+        service: appt.service,
+        clinicalRecord:
+          appt.clinicalRecord && !canSeePrivateNotes
+            ? { ...appt.clinicalRecord, privateNotes: null }
+            : appt.clinicalRecord,
+      };
+    });
   }
 }

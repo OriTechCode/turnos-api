@@ -25,14 +25,24 @@ export interface ExportAppointmentsParams {
 export class AnalyticsService {
   constructor(private prisma: PrismaService) {}
 
+  private buildDateRange(from?: string, to?: string, tz = "America/Argentina/Mendoza") {
+    if (!from && !to) return undefined;
+    const range: { gte?: Date; lte?: Date } = {};
+    if (from) {
+      const dtFrom = DateTime.fromISO(from, { zone: tz }).startOf("day");
+      if (dtFrom.isValid) range.gte = dtFrom.toUTC().toJSDate();
+    }
+    if (to) {
+      const dtTo = DateTime.fromISO(to, { zone: tz }).endOf("day");
+      if (dtTo.isValid) range.lte = dtTo.toUTC().toJSDate();
+    }
+    return Object.keys(range).length > 0 ? range : undefined;
+  }
+
   async getProviderSummary(providerId: string, from?: string, to?: string) {
     const where: any = { providerId };
-
-    if (from || to) {
-      where.startAt = {};
-      if (from) where.startAt.gte = new Date(from);
-      if (to) where.startAt.lte = new Date(to);
-    }
+    const startAtRange = this.buildDateRange(from, to);
+    if (startAtRange) where.startAt = startAtRange;
 
     const appointments = await this.prisma.appointment.findMany({ where });
 
@@ -62,12 +72,8 @@ export class AnalyticsService {
 
   async getAdminSummary(from?: string, to?: string) {
     const where: any = {};
-
-    if (from || to) {
-      where.startAt = {};
-      if (from) where.startAt.gte = new Date(from);
-      if (to) where.startAt.lte = new Date(to);
-    }
+    const startAtRange = this.buildDateRange(from, to);
+    if (startAtRange) where.startAt = startAtRange;
 
     const [appointments, totalProviders, totalClients] = await Promise.all([
       this.prisma.appointment.findMany({
@@ -221,7 +227,11 @@ export class AnalyticsService {
 
     if (params.format === "csv") {
       const escapeCsv = (val: unknown) => {
-        const s = String(val ?? "");
+        let s = String(val ?? "");
+        // Neutralizar CSV Formula Injection (=, +, -, @, tab, CR)
+        if (/^[=+\-@\t\r]/.test(s)) {
+          s = `'${s}`;
+        }
         if (/[",\r\n]/.test(s)) {
           return `"${s.replace(/"/g, '""')}"`;
         }

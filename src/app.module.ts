@@ -1,4 +1,4 @@
-import { Module } from "@nestjs/common";
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from "@nestjs/common";
 import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
 import { PrismaModule } from "./prisma/prisma.module";
@@ -13,6 +13,7 @@ import { AnalyticsModule } from './analytics/analytics.module';
 import { ClinicalRecordsModule } from './clinical-records/clinical-records.module';
 import { ConfigModule } from '@nestjs/config';
 import { validate } from './config/env.validation';
+import { AuthRateLimitMiddleware } from './common/auth-rate-limit.middleware';
 
 
 @Module({
@@ -23,4 +24,14 @@ import { validate } from './config/env.validation';
   controllers: [AppController],
   providers: [AppService],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply(AuthRateLimitMiddleware)
+      .forRoutes(
+        { path: "auth/login", method: RequestMethod.POST },
+        { path: "auth/register", method: RequestMethod.POST },
+        { path: "auth/change-password", method: RequestMethod.PATCH },
+      );
+  }
+}
